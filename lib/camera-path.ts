@@ -97,9 +97,9 @@ export function sampleCameraPath(path: CameraPoint[], t: number): CameraPoint {
   return sampleSegment(path, segment, Math.min(distance / lengths[segment], 1));
 }
 
-const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const easeInCubic = (t: number) => t * t * t;
-const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
+const easeInOutSine = (t: number) => 0.5 * (1 - Math.cos(Math.PI * t));
+const easeInSine = (t: number) => 1 - Math.cos((t * Math.PI) / 2);
+const easeOutSine = (t: number) => Math.sin((t * Math.PI) / 2);
 
 /** True when any point has its own travel time, so the step plays on a per-point timeline. */
 export function hasPointTiming(scene: Pick<PlayTourScene, 'waypoints'>): boolean {
@@ -120,7 +120,7 @@ export function createCameraPathPlayer(scene: TimedPathScene, direction?: string
   // With path points the user shapes the move, so the "How the camera moves" arc is not added on top
   const hasPoints = path.length > 2;
   const startHold = Math.max(0, scene.start_hold || 0);
-  const lastLeg = scene.move_duration || 5000;
+  const lastLeg = scene.move_duration || 2000;
 
   if (!hasPointTiming(scene)) {
     const duration = startHold + lastLeg;
@@ -130,7 +130,7 @@ export function createCameraPathPlayer(scene: TimedPathScene, direction?: string
       hasPoints,
       at(elapsedMs: number): CameraPoint {
         const moving = Math.min(Math.max((elapsedMs - startHold) / lastLeg, 0), 1);
-        return sampleCameraPath(path, easeInOutCubic(moving));
+        return sampleCameraPath(path, easeInOutSine(moving));
       },
     };
   }
@@ -155,11 +155,11 @@ export function createCameraPathPlayer(scene: TimedPathScene, direction?: string
       for (let k = 0; k < legs.length; k++) {
         const leg = legs[k];
         if (time < leg.move) {
-          // Ease out of a stop and into a stop; glide straight through points without a pause
+          // Gentle sine easing avoids a long stalled tail at the end of a step
           const startsStopped = k === 0 || legs[k - 1].hold > 0;
           const endsStopped = k === legs.length - 1 || leg.hold > 0;
           const t = time / leg.move;
-          const eased = startsStopped && endsStopped ? easeInOutCubic(t) : startsStopped ? easeInCubic(t) : endsStopped ? easeOutCubic(t) : t;
+          const eased = startsStopped && endsStopped ? easeInOutSine(t) : startsStopped ? easeInSine(t) : endsStopped ? easeOutSine(t) : t;
           return sampleSegment(path, k, eased);
         }
         time -= leg.move;

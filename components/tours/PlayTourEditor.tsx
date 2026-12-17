@@ -191,8 +191,8 @@ export default function PlayTourEditor({
             end_yaw: currentYaw,
             end_pitch: currentPitch,
             end_fov: currentFov,
-            move_duration: 5000,
-            wait_duration: 1000,
+            move_duration: 2000,
+            wait_duration: 0,
             transition_direction: 'forward',
         } as any;
 

@@ -1,36 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-interface CachedTourPayload {
-  payload: { tour: any; scenes: any[]; playTours: any[] };
-  timestamp: number;
-}
+export const dynamic = 'force-dynamic';
 
-const CACHE_TTL_MS = 30_000; // 30s fresh in-memory cache + background revalidation
-const tourCache = new Map<string, CachedTourPayload>();
-const inflightRequests = new Map<string, Promise<{ tour: any; scenes: any[]; playTours: any[] } | null>>();
+type TourPayload = { tour: unknown; scenes: unknown[]; playTours: unknown[] };
 
-async function fetchTourPayloadFromBackend(tourId: string, backendUrl: string) {
+const inflightRequests = new Map<string, Promise<TourPayload | null>>();
+
+async function fetchTourPayloadFromBackend(tourId: string, backendUrl: string): Promise<TourPayload | null> {
   const existing = inflightRequests.get(tourId);
   if (existing) return existing;
+
+  const baseUrl = backendUrl.endsWith('/') ? backendUrl : `${backendUrl}/`;
 
   const promise = (async () => {
     try {
       // Fire all 3 backend requests simultaneously (backend resolves both slug and UUID)
       const [tourResponse, scenesResponse, playToursResponse] = await Promise.all([
-        fetch(`${backendUrl}tours/${tourId}/public`, {
+        fetch(`${baseUrl}tours/${tourId}/public`, {
           method: 'GET',
           headers: { 'Content-Type': 'application/json' },
-          next: { revalidate: 30 }
+          cache: 'no-store'
         }),
-        fetch(`${backendUrl}tours/${tourId}/scenes/public?limit=500`, {
+        fetch(`${baseUrl}tours/${tourId}/scenes/public?limit=500`, {
           method: 'GET',
           headers: { 'Content-Type': 'application/json' },
-          next: { revalidate: 30 }
+          cache: 'no-store'
         }),
-        fetch(`${backendUrl}tours/${tourId}/play-tours/public`, {
+        fetch(`${baseUrl}tours/${tourId}/play-tours/public`, {
           method: 'GET',
           headers: { 'Content-Type': 'application/json' },
-          next: { revalidate: 30 }
+          cache: 'no-store'
         })
       ]);
 
@@ -44,18 +43,11 @@ async function fetchTourPayloadFromBackend(tourId: string, backendUrl: string) {
         playToursResponse.ok ? playToursResponse.json() : Promise.resolve([])
       ]);
 
-      const payload = {
+      return {
         tour,
         scenes: scenesData?.datas || [],
         playTours: playToursData || []
       };
-
-      const entry: CachedTourPayload = { payload, timestamp: Date.now() };
-      tourCache.set(tourId, entry);
-      if (tour?.id) tourCache.set(tour.id, entry);
-      if (tour?.slug) tourCache.set(tour.slug, entry);
-
-      return payload;
     } finally {
       inflightRequests.delete(tourId);
     }
@@ -66,25 +58,12 @@ async function fetchTourPayloadFromBackend(tourId: string, backendUrl: string) {
 }
 
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id: tourId } = await params;
     const backendUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5555/api/';
-
-    const cached = tourCache.get(tourId);
-    if (cached) {
-      // If stale, trigger non-blocking background refresh while returning cached data immediately
-      if (Date.now() - cached.timestamp > CACHE_TTL_MS) {
-        void fetchTourPayloadFromBackend(tourId, backendUrl);
-      }
-      return NextResponse.json(cached.payload, {
-        headers: {
-          'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120'
-        }
-      });
-    }
 
     const payload = await fetchTourPayloadFromBackend(tourId, backendUrl);
     if (!payload) {
@@ -96,7 +75,7 @@ export async function GET(
 
     return NextResponse.json(payload, {
       headers: {
-        'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120'
+        'Cache-Control': 'no-store, max-age=0'
       }
     });
   } catch (error) {

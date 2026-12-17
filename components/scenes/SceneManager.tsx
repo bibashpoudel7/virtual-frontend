@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Scene, Tour, PlayTour, PlayTourScene } from '@/types/tour';
 import { HotspotsAPI } from '@/lib/api/hotspots';
 import AdvancedSceneUploader from '../upload/AdvancedSceneUploader';
@@ -9,7 +9,7 @@ import DeleteModal from '@/components/modals/DeleteModal';
 import { toast } from 'react-toastify';
 import { tourService } from '@/services/tourService';
 import { storageUploader } from '@/lib/storage-upload';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Loader2, Pencil, X } from 'lucide-react';
 
 interface SceneManagerProps {
   tourId: string;
@@ -52,8 +52,18 @@ export default function SceneManager({
   const [isCreating, setIsCreating] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedName, setEditedName] = useState('');
+  const [editingCardSceneId, setEditingCardSceneId] = useState<string | null>(null);
+  const [cardEditedName, setCardEditedName] = useState('');
+  const [savingNameSceneId, setSavingNameSceneId] = useState<string | null>(null);
+  const scenesRef = useRef<Scene[]>(scenes);
+  const cardRenameHandledRef = useRef(false);
+  const detailRenameHandledRef = useRef(false);
   const [draggedScene, setDraggedScene] = useState<Scene | null>(null);
   const [dragOverScene, setDragOverScene] = useState<Scene | null>(null);
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
+  const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const requestedPageRef = useRef<number>(currentPage);
+  const paginationRef = useRef({ currentPage, totalPages, loadingMore, onPageChange });
   const [editedValues, setEditedValues] = useState<{ yaw: number, pitch: number, fov: number, order: number, type: string }>({
     yaw: 0,
     pitch: 0,
@@ -132,8 +142,143 @@ export default function SceneManager({
   }, [tourId]);
 
 
+  useEffect(() => {
+    scenesRef.current = scenes;
+  }, [scenes]);
+
+  const renameScene = async (scene: Scene, rawName: string): Promise<boolean> => {
+    const trimmedName = rawName.trim();
+    if (!trimmedName) {
+      toast.error('Scene name cannot be empty');
+      return false;
+    }
+    if (trimmedName === scene.name) {
+      return true;
+    }
+
+    setSavingNameSceneId(scene.id);
+    try {
+      const { hotspots, overlays, ...sceneFields } = scene;
+      const normalizedManifest =
+        scene.tiles_manifest === ''
+          ? undefined
+          : scene.tiles_manifest && typeof scene.tiles_manifest !== 'string'
+            ? JSON.stringify(scene.tiles_manifest)
+            : scene.tiles_manifest;
+
+      const payload: Partial<Scene> = {
+        ...sceneFields,
+        tour_id: scene.tour_id || tourId,
+        name: trimmedName,
+        tiles_manifest: normalizedManifest,
+      };
+
+      const apiResponse = await tourService.updateScene(scene.id, payload);
+      const updatedScene: Scene = {
+        ...scene,
+        ...apiResponse,
+        tour_id: scene.tour_id || tourId,
+        name: trimmedName,
+        hotspots: hotspots ?? apiResponse?.hotspots ?? [],
+        overlays: overlays ?? apiResponse?.overlays ?? [],
+      };
+
+      const updatedScenes = (scenesRef.current || []).map(s =>
+        s.id === scene.id ? updatedScene : s
+      );
+      scenesRef.current = updatedScenes;
+      onSceneUpdate?.(updatedScenes);
+      setSelectedScene(prev => (prev?.id === scene.id ? updatedScene : prev));
+      toast.success('Scene name updated');
+      return true;
+    } catch (err) {
+      console.error('Failed to update scene name:', err);
+      toast.error(err instanceof Error ? err.message : 'Failed to update scene name');
+      return false;
+    } finally {
+      setSavingNameSceneId(prev => (prev === scene.id ? null : prev));
+    }
+  };
+
+  const startCardRename = (scene: Scene, event: React.MouseEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    cardRenameHandledRef.current = false;
+    setEditingCardSceneId(scene.id);
+    setCardEditedName(scene.name);
+  };
+
+  const cancelCardRename = () => {
+    cardRenameHandledRef.current = true;
+    setEditingCardSceneId(null);
+    setCardEditedName('');
+  };
+
+  const commitCardRename = async (scene: Scene, options?: { cancelIfEmpty?: boolean }) => {
+    if (cardRenameHandledRef.current || savingNameSceneId === scene.id) return;
+    const trimmed = cardEditedName.trim();
+    if (!trimmed) {
+      if (options?.cancelIfEmpty) {
+        cancelCardRename();
+      } else {
+        toast.error('Scene name cannot be empty');
+      }
+      return;
+    }
+    cardRenameHandledRef.current = true;
+    if (trimmed === scene.name) {
+      setEditingCardSceneId(prev => (prev === scene.id ? null : prev));
+      return;
+    }
+    const ok = await renameScene(scene, trimmed);
+    if (ok) {
+      setEditingCardSceneId(prev => (prev === scene.id ? null : prev));
+    } else {
+      cardRenameHandledRef.current = false;
+    }
+  };
+
+  const startDetailRename = (scene: Scene) => {
+    detailRenameHandledRef.current = false;
+    setIsEditingName(true);
+    setEditedName(scene.name);
+  };
+
+  const cancelDetailRename = (fallbackName?: string) => {
+    detailRenameHandledRef.current = true;
+    setIsEditingName(false);
+    if (fallbackName !== undefined) {
+      setEditedName(fallbackName);
+    }
+  };
+
+  const commitDetailRename = async (scene: Scene, options?: { cancelIfEmpty?: boolean }) => {
+    if (detailRenameHandledRef.current || savingNameSceneId === scene.id) return;
+    const trimmed = editedName.trim();
+    if (!trimmed) {
+      if (options?.cancelIfEmpty) {
+        cancelDetailRename(scene.name);
+      } else {
+        toast.error('Scene name cannot be empty');
+      }
+      return;
+    }
+    detailRenameHandledRef.current = true;
+    if (trimmed === scene.name) {
+      setIsEditingName(false);
+      return;
+    }
+    const ok = await renameScene(scene, trimmed);
+    if (ok) {
+      setIsEditingName(false);
+    } else {
+      detailRenameHandledRef.current = false;
+    }
+  };
+
   const handleSceneClick = async (scene: Scene) => {
     setSelectedScene(scene);
+    setIsEditingName(false);
     setShowUploader(false);
     setShowInlineCreation(false);
     setTempPreviewUrl(null);
@@ -380,24 +525,166 @@ export default function SceneManager({
     });
   };
 
+  useEffect(() => {
+    paginationRef.current = { currentPage, totalPages, loadingMore, onPageChange };
+    if (!loadingMore) {
+      requestedPageRef.current = currentPage;
+    }
+  }, [currentPage, totalPages, loadingMore, onPageChange]);
+
+  const maybeLoadMoreScenes = useCallback(() => {
+    const { currentPage: page, totalPages: total, loadingMore: loading, onPageChange: loadPage } = paginationRef.current;
+    if (page < total && !loading && requestedPageRef.current <= page) {
+      requestedPageRef.current = page + 1;
+      loadPage(page + 1);
+    }
+  }, []);
+
+  // Auto-scroll the photos list (and load more pages if needed) while dragging near top/bottom edges
+  useEffect(() => {
+    if (!draggedScene) {
+      dragPointerRef.current = null;
+      return;
+    }
+
+    let rafId: number | null = null;
+    let lastTime = performance.now();
+
+    const findScrollableParent = (el: HTMLElement): HTMLElement | null => {
+      let parent = el.parentElement;
+      while (parent) {
+        const style = window.getComputedStyle(parent);
+        if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && parent.scrollHeight > parent.clientHeight) {
+          return parent;
+        }
+        parent = parent.parentElement;
+      }
+      return null;
+    };
+
+    const tick = (now: number) => {
+      const pointer = dragPointerRef.current;
+      const container = listContainerRef.current;
+      if (!pointer || !container) {
+        rafId = null;
+        return;
+      }
+
+      const dt = Math.min(50, Math.max(0, now - lastTime));
+      lastTime = now;
+
+      const rect = container.getBoundingClientRect();
+      const withinHorizontalZone = pointer.x >= rect.left - 48 && pointer.x <= rect.right + 48;
+
+      if (withinHorizontalZone) {
+        const visibleTop = Math.max(rect.top, 0);
+        const visibleBottom = Math.min(rect.bottom, window.innerHeight);
+        const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+        const edgeZone = Math.min(80, Math.max(40, visibleHeight * 0.25));
+        const minSpeed = 180; // px/s
+        const maxSpeed = 720; // px/s
+
+        let direction = 0;
+        let intensity = 0;
+
+        if (pointer.y < visibleTop + edgeZone) {
+          direction = -1;
+          intensity = Math.min(1, Math.max(0.15, (visibleTop + edgeZone - pointer.y) / edgeZone));
+        } else if (pointer.y > visibleBottom - edgeZone) {
+          direction = 1;
+          intensity = Math.min(1, Math.max(0.15, (pointer.y - (visibleBottom - edgeZone)) / edgeZone));
+        }
+
+        if (direction !== 0) {
+          const step = (minSpeed + intensity * (maxSpeed - minSpeed)) * (dt / 1000);
+          if (direction < 0) {
+            if (container.scrollTop > 0) {
+              container.scrollTop = Math.max(0, container.scrollTop - step);
+            } else if (rect.top < 0) {
+              const parent = findScrollableParent(container);
+              if (parent && parent.scrollTop > 0) {
+                parent.scrollTop = Math.max(0, parent.scrollTop - step);
+              }
+            }
+          } else {
+            const maxScrollTop = container.scrollHeight - container.clientHeight;
+            if (container.scrollTop < maxScrollTop - 1) {
+              container.scrollTop = Math.min(maxScrollTop, container.scrollTop + step);
+            } else if (rect.bottom > window.innerHeight) {
+              const parent = findScrollableParent(container);
+              if (parent) {
+                const parentMax = parent.scrollHeight - parent.clientHeight;
+                if (parent.scrollTop < parentMax - 1) {
+                  parent.scrollTop = Math.min(parentMax, parent.scrollTop + step);
+                }
+              }
+            }
+
+            // Trigger pagination when dragging near the end of loaded photos
+            if (container.scrollHeight - container.scrollTop <= container.clientHeight + 120) {
+              maybeLoadMoreScenes();
+            }
+          }
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const handleWindowDragOver = (e: DragEvent) => {
+      // Ignore synthetic (0, 0) events fired right before dragend in some browsers
+      if (e.clientX === 0 && e.clientY === 0) return;
+      dragPointerRef.current = { x: e.clientX, y: e.clientY };
+      if (rafId === null) {
+        lastTime = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const stopAutoScroll = () => {
+      dragPointerRef.current = null;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
+    window.addEventListener('dragover', handleWindowDragOver);
+    window.addEventListener('dragend', stopAutoScroll);
+    window.addEventListener('drop', stopAutoScroll);
+
+    return () => {
+      stopAutoScroll();
+      window.removeEventListener('dragover', handleWindowDragOver);
+      window.removeEventListener('dragend', stopAutoScroll);
+      window.removeEventListener('drop', stopAutoScroll);
+    };
+  }, [draggedScene, maybeLoadMoreScenes]);
+
   // Drag and drop handlers for reordering
   const handleDragStart = (e: React.DragEvent, scene: Scene) => {
     setDraggedScene(scene);
+    dragPointerRef.current = { x: e.clientX, y: e.clientY };
     e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', scene.id);
   };
 
   const handleDragOver = (e: React.DragEvent, scene: Scene) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
+    dragPointerRef.current = { x: e.clientX, y: e.clientY };
     setDragOverScene(scene);
   };
 
-  const handleDragLeave = () => {
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     setDragOverScene(null);
   };
 
   const handleDrop = async (e: React.DragEvent, targetScene: Scene) => {
     e.preventDefault();
+    e.stopPropagation();
+    dragPointerRef.current = null;
     setDragOverScene(null);
 
     if (!draggedScene || draggedScene.id === targetScene.id) {
@@ -407,9 +694,15 @@ export default function SceneManager({
 
     try {
       // Create a copy of scenes array
-      const reorderedScenes = [...scenes];
+      const currentScenes = scenesRef.current || scenes;
+      const reorderedScenes = [...currentScenes];
       const draggedIndex = reorderedScenes.findIndex(s => s.id === draggedScene.id);
       const targetIndex = reorderedScenes.findIndex(s => s.id === targetScene.id);
+
+      if (draggedIndex === -1 || targetIndex === -1) {
+        setDraggedScene(null);
+        return;
+      }
 
       // Remove dragged scene and insert at target position
       const [removed] = reorderedScenes.splice(draggedIndex, 1);
@@ -422,20 +715,21 @@ export default function SceneManager({
       }));
 
       // Update UI immediately for better UX
+      scenesRef.current = scenesToUpdate;
       onSceneUpdate?.(scenesToUpdate);
 
       // Update all affected scenes in the backend
       const token = localStorage.getItem('accessToken');
-      const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || '';
+      const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5555/api/';
       const separator = baseUrl.endsWith('/') ? '' : '/';
 
       // Find scenes whose order actually changed by comparing with original
       const scenesWithChangedOrder = scenesToUpdate.filter(updatedScene => {
-        const originalScene = scenes.find(s => s.id === updatedScene.id);
+        const originalScene = currentScenes.find(s => s.id === updatedScene.id);
         return originalScene && originalScene.order !== updatedScene.order;
       });
 
-      console.log('Updating scenes:', scenesWithChangedOrder.map(s => ({ id: s.id, name: s.name, oldOrder: scenes.find(os => os.id === s.id)?.order, newOrder: s.order })));
+      console.log('Updating scenes:', scenesWithChangedOrder.map(s => ({ id: s.id, name: s.name, oldOrder: currentScenes.find(os => os.id === s.id)?.order, newOrder: s.order })));
 
       // Update only scenes with changed order
       const updatePromises = scenesWithChangedOrder.map(scene =>
@@ -469,6 +763,7 @@ export default function SceneManager({
   };
 
   const handleDragEnd = () => {
+    dragPointerRef.current = null;
     setDraggedScene(null);
     setDragOverScene(null);
   };
@@ -493,7 +788,9 @@ export default function SceneManager({
       if (updatedSelectedScene &&
         (updatedSelectedScene.yaw !== selectedScene.yaw ||
           updatedSelectedScene.pitch !== selectedScene.pitch ||
-          updatedSelectedScene.fov !== selectedScene.fov)) {
+          updatedSelectedScene.fov !== selectedScene.fov ||
+          updatedSelectedScene.name !== selectedScene.name ||
+          updatedSelectedScene.order !== selectedScene.order)) {
         setSelectedScene(updatedSelectedScene);
       }
     }
@@ -677,13 +974,23 @@ export default function SceneManager({
       `}</style>
       <div className="flex flex-col md:flex-row md:overflow-hidden md:h-[calc(100vh-320px)] md:min-h-[600px]">
         <div
+          ref={listContainerRef}
           className="w-full md:w-1/3 max-h-72 md:max-h-none border-b md:border-b-0 md:border-r p-4 overflow-y-auto bg-gray-50/30"
+          onDragOver={(e) => {
+            if (!draggedScene) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            dragPointerRef.current = { x: e.clientX, y: e.clientY };
+          }}
+          onDrop={(e) => {
+            if (draggedScene && dragOverScene) {
+              void handleDrop(e, dragOverScene);
+            }
+          }}
           onScroll={(e) => {
             const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
             if (scrollHeight - scrollTop <= clientHeight + 50) {
-              if (currentPage < totalPages && !loadingMore) {
-                onPageChange(currentPage + 1);
-              }
+              maybeLoadMoreScenes();
             }
           }}
         >
@@ -709,55 +1016,144 @@ export default function SceneManager({
           </p>
 
           <div className="space-y-2">
-            {scenes?.map((scene) => (
-              <div
-                key={scene.id}
-                draggable
-                onDragStart={(e) => handleDragStart(e, scene)}
-                onDragOver={(e) => handleDragOver(e, scene)}
-                onDragLeave={handleDragLeave}
-                onDrop={(e) => handleDrop(e, scene)}
-                onDragEnd={handleDragEnd}
-                className={`p-3 rounded cursor-move transition-all relative group ${selectedScene?.id === scene.id
-                  ? 'bg-blue-100 border-blue-500 border'
-                  : 'bg-gray-50 hover:bg-gray-100'
-                  } ${draggedScene?.id === scene.id ? 'opacity-50' : ''} ${dragOverScene?.id === scene.id ? 'border-2 border-blue-400 border-dashed' : ''
-                  }`}
-              >
-                {/* Drag handle icon */}
-                <div className="absolute left-1 top-1/2 transform -translate-y-1/2 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                    <path d="M7 2a2 2 0 1 0 .001 4.001A2 2 0 0 0 7 2zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 7 8zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 7 14zm6-8a2 2 0 1 0-.001-4.001A2 2 0 0 0 13 6zm0 2a2 2 0 1 0 .001 4.001A2 2 0 0 0 13 8zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 13 14z"></path>
-                  </svg>
-                </div>
+            {scenes?.map((scene) => {
+              const isRenamingThisCard = editingCardSceneId === scene.id;
+              const isSavingThisCard = savingNameSceneId === scene.id;
+              return (
+                <div
+                  key={scene.id}
+                  draggable={!isRenamingThisCard}
+                  onDragStart={(e) => {
+                    if (isRenamingThisCard) {
+                      e.preventDefault();
+                      return;
+                    }
+                    handleDragStart(e, scene);
+                  }}
+                  onDragOver={(e) => handleDragOver(e, scene)}
+                  onDragLeave={handleDragLeave}
+                  onDrop={(e) => handleDrop(e, scene)}
+                  onDragEnd={handleDragEnd}
+                  className={`p-3 rounded transition-all relative group ${isRenamingThisCard ? '' : 'cursor-move'} ${selectedScene?.id === scene.id
+                    ? 'bg-blue-100 border-blue-500 border'
+                    : 'bg-gray-50 hover:bg-gray-100'
+                    } ${draggedScene?.id === scene.id ? 'opacity-50' : ''} ${dragOverScene?.id === scene.id ? 'border-2 border-blue-400 border-dashed' : ''
+                    }`}
+                >
+                  {/* Drag handle icon */}
+                  {!isRenamingThisCard && (
+                    <div className="absolute left-1 top-1/2 transform -translate-y-1/2 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                        <path d="M7 2a2 2 0 1 0 .001 4.001A2 2 0 0 0 7 2zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 7 8zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 7 14zm6-8a2 2 0 1 0-.001-4.001A2 2 0 0 0 13 6zm0 2a2 2 0 1 0 .001 4.001A2 2 0 0 0 13 8zm0 6a2 2 0 1 0 .001 4.001A2 2 0 0 0 13 14z"></path>
+                      </svg>
+                    </div>
+                  )}
 
-                <div onClick={() => handleSceneClick(scene)} className="flex-1 pl-4">
-                  <div className="font-medium text-gray-900">{scene.name}</div>
-                  <div className="text-sm text-gray-700">
-                    Type: {scene.type} | Order: {scene.order}
+                  <div
+                    onClick={() => {
+                      if (!isRenamingThisCard) handleSceneClick(scene);
+                    }}
+                    className={`flex-1 ${isRenamingThisCard ? '' : 'pl-4 pr-14'}`}
+                  >
+                    {isRenamingThisCard ? (
+                      <div
+                        className="flex items-center gap-1.5 mb-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="text"
+                          value={cardEditedName}
+                          onChange={(e) => setCardEditedName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void commitCardRename(scene);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelCardRename();
+                            }
+                          }}
+                          onBlur={() => {
+                            void commitCardRename(scene, { cancelIfEmpty: true });
+                          }}
+                          disabled={isSavingThisCard}
+                          autoFocus
+                          onFocus={(e) => e.currentTarget.select()}
+                          aria-label="Edit scene name"
+                          className="min-w-0 flex-1 px-2 py-1 text-sm font-medium text-gray-900 bg-white border border-blue-500 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void commitCardRename(scene)}
+                          disabled={isSavingThisCard}
+                          title="Save name"
+                          aria-label="Save scene name"
+                          className="p-1 rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer flex-shrink-0"
+                        >
+                          {isSavingThisCard ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={cancelCardRename}
+                          disabled={isSavingThisCard}
+                          title="Cancel"
+                          aria-label="Cancel rename"
+                          className="p-1 rounded bg-gray-200 text-gray-700 hover:bg-gray-300 disabled:opacity-50 cursor-pointer flex-shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="font-medium text-gray-900 truncate" title={scene.name}>
+                        {scene.name}
+                      </div>
+                    )}
+                    <div className="text-sm text-gray-700">
+                      Type: {scene.type} | Order: {scene.order}
+                    </div>
+                    {scene.src_original_url && (
+                      <div className="text-xs text-green-600 mt-1">✓ Has image</div>
+                    )}
                   </div>
-                  {scene.src_original_url && (
-                    <div className="text-xs text-green-600 mt-1">✓ Has image</div>
+
+                  {/* Rename & Delete buttons */}
+                  {!isRenamingThisCard && (
+                    <div className="absolute top-2 right-2 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => startCardRename(scene, e)}
+                        className={`p-1 rounded text-gray-500 hover:text-blue-600 hover:bg-blue-50 transition-opacity cursor-pointer ${selectedScene?.id === scene.id
+                          ? 'opacity-100'
+                          : 'opacity-70 group-hover:opacity-100'
+                          }`}
+                        title="Edit scene name"
+                        aria-label={`Edit name of ${scene.name}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      {(tourOwnership.isOwner || tourOwnership.isSuperadmin) && !tourOwnership.loading && (
+                        <button
+                          type="button"
+                          onClick={(e) => openDeleteModal(scene.id, scene.name, e)}
+                          className={`p-1 rounded bg-red-50 text-red-600 hover:bg-red-100 transition-opacity cursor-pointer ${selectedScene?.id === scene.id
+                            ? 'opacity-100' // Always visible for selected scene
+                            : 'opacity-0 group-hover:opacity-100' // Show on hover for non-selected scenes
+                            }`}
+                          title="Delete scene"
+                          aria-label={`Delete ${scene.name}`}
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
-
-                {/* Delete button - show always for selected scene, on hover for others */}
-                {(tourOwnership.isOwner || tourOwnership.isSuperadmin) && !tourOwnership.loading && (
-                  <button
-                    onClick={(e) => openDeleteModal(scene.id, scene.name, e)}
-                    className={`absolute top-2 right-2 p-1 rounded bg-red-50 text-red-600 hover:bg-red-100 transition-opacity cursor-pointer ${selectedScene?.id === scene.id
-                      ? 'opacity-100' // Always visible for selected scene
-                      : 'opacity-0 group-hover:opacity-100' // Show on hover for non-selected scenes
-                      }`}
-                    title="Delete scene"
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                    </svg>
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {loadingMore && (
@@ -851,103 +1247,78 @@ export default function SceneManager({
             <div className="space-y-6">
               <div>
                 {/* Editable Scene Name */}
-                <div className="flex justify-between items-start mb-4">
+                <div className="flex justify-between items-start gap-3 mb-4">
                   {isEditingName ? (
-                    <div className="flex-1 flex flex-col gap-2">
-                      <input
-                        type="text"
-                        value={editedName}
-                        onChange={(e) => setEditedName(e.target.value)}
-                        onKeyDown={async (e) => {
-                          if (e.key === 'Enter') {
-                            if (editedName.trim() && editedName !== selectedScene.name) {
-                              try {
-                                const token = localStorage.getItem('accessToken');
-                                const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || '';
-                                const separator = baseUrl.endsWith('/') ? '' : '/';
-
-                                const response = await fetch(`${baseUrl}${separator}scenes/${selectedScene.id}`, {
-                                  method: 'PUT',
-                                  headers: {
-                                    'Content-Type': 'application/json',
-                                    'Authorization': `Bearer ${token}`
-                                  },
-                                  body: JSON.stringify({
-                                    ...selectedScene,
-                                    name: editedName.trim()
-                                  })
-                                });
-
-                                if (response.ok) {
-                                  const updatedScene = { ...selectedScene, name: editedName.trim() };
-                                  setSelectedScene(updatedScene);
-                                  const updatedScenes = scenes.map(s =>
-                                    s.id === selectedScene.id ? updatedScene : s
-                                  );
-                                  onSceneUpdate?.(updatedScenes);
-                                }
-                              } catch (error) {
-                                console.error('Failed to update scene name:', error);
-                              }
+                    <div className="flex-1 flex flex-col gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={editedName}
+                          onChange={(e) => setEditedName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void commitDetailRename(selectedScene);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelDetailRename(selectedScene.name);
                             }
-                            setIsEditingName(false);
-                          } else if (e.key === 'Escape') {
-                            setIsEditingName(false);
-                            setEditedName(selectedScene.name);
-                          }
-                        }}
-                        onBlur={async () => {
-                          if (editedName.trim() && editedName !== selectedScene.name) {
-                            try {
-                              const token = localStorage.getItem('accessToken');
-                              const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || '';
-                              const separator = baseUrl.endsWith('/') ? '' : '/';
-
-                              const response = await fetch(`${baseUrl}${separator}scenes/${selectedScene.id}`, {
-                                method: 'PUT',
-                                headers: {
-                                  'Content-Type': 'application/json',
-                                  'Authorization': `Bearer ${token}`
-                                },
-                                body: JSON.stringify({
-                                  ...selectedScene,
-                                  name: editedName.trim()
-                                })
-                              });
-
-                              if (response.ok) {
-                                const updatedScene = { ...selectedScene, name: editedName.trim() };
-                                setSelectedScene(updatedScene);
-                                const updatedScenes = scenes.map(s =>
-                                  s.id === selectedScene.id ? updatedScene : s
-                                );
-                                onSceneUpdate?.(updatedScenes);
-                              }
-                            } catch (error) {
-                              console.error('Failed to update scene name:', error);
-                            }
-                          }
-                          setIsEditingName(false);
-                        }}
-                        autoFocus
-                        className="w-full text-xl font-semibold px-2 py-1 border-2 border-blue-500 rounded text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
+                          }}
+                          onBlur={() => {
+                            void commitDetailRename(selectedScene, { cancelIfEmpty: true });
+                          }}
+                          disabled={savingNameSceneId === selectedScene.id}
+                          autoFocus
+                          onFocus={(e) => e.currentTarget.select()}
+                          aria-label="Edit scene name"
+                          className="min-w-0 flex-1 text-xl font-semibold px-2.5 py-1 border-2 border-blue-500 rounded text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void commitDetailRename(selectedScene)}
+                          disabled={savingNameSceneId === selectedScene.id}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 cursor-pointer flex-shrink-0"
+                        >
+                          {savingNameSceneId === selectedScene.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Check className="w-4 h-4" />
+                          )}
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => cancelDetailRename(selectedScene.name)}
+                          disabled={savingNameSceneId === selectedScene.id}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium bg-gray-100 text-gray-700 rounded-md hover:bg-gray-200 disabled:opacity-50 cursor-pointer flex-shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                          Cancel
+                        </button>
+                      </div>
                       <span className="text-xs text-gray-500">Press Enter to save, Esc to cancel</span>
                     </div>
                   ) : (
-                    <h3
-                      className="text-xl font-semibold text-gray-900 cursor-pointer hover:text-blue-600 inline-flex items-center gap-2 group"
-                      onClick={() => {
-                        setIsEditingName(true);
-                        setEditedName(selectedScene.name);
-                      }}
-                      title="Click to edit scene name"
-                    >
-                      {selectedScene.name}
-                      <svg className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                      </svg>
-                    </h3>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3
+                        className="text-xl font-semibold text-gray-900 cursor-pointer hover:text-blue-600 truncate"
+                        onClick={() => startDetailRename(selectedScene)}
+                        title="Click to edit scene name"
+                      >
+                        {selectedScene.name}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => startDetailRename(selectedScene)}
+                        className="p-1.5 rounded-md text-gray-500 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer flex-shrink-0"
+                        title="Edit scene name"
+                        aria-label="Edit scene name"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    </div>
                   )}
 
                   {selectedScene.src_original_url && (

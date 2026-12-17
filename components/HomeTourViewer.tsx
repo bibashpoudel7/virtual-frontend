@@ -830,7 +830,17 @@ const HomeTourViewer: React.FC<HomeTourViewerProps> = ({ className = '' }) => {
       if (isCleanedUp) return;
       const moveDuration = pathPlayer.duration;
       const startTime = Date.now() - (playTourProgressRef.current * moveDuration);
-      const waitDuration = pScene.wait_duration || 1000;
+      const waitDuration = Math.max(0, pScene.wait_duration ?? 0);
+
+      const finishStep = () => {
+        if (isCleanedUp) return;
+        if (isSingleStep) {
+          setIsPlayingTour(false);
+          setIsSingleStep(false);
+        } else {
+          setCurrentPlayTourSceneIndex(prev => prev + 1);
+        }
+      };
 
       const animateCamera = () => {
         if (isCleanedUp) return;
@@ -853,25 +863,18 @@ const HomeTourViewer: React.FC<HomeTourViewerProps> = ({ className = '' }) => {
 
         if (progress < 1) {
           animationFrameId = requestAnimationFrame(animateCamera);
+        } else if (waitDuration <= 0) {
+          finishStep();
         } else {
           // Animation complete, wait then move to next scene
-          timeoutId = setTimeout(() => {
-            if (!isCleanedUp) {
-              if (isSingleStep) {
-                setIsPlayingTour(false);
-                setIsSingleStep(false);
-              } else {
-                setCurrentPlayTourSceneIndex(prev => prev + 1);
-              }
-            }
-          }, waitDuration);
+          timeoutId = setTimeout(finishStep, waitDuration);
         }
       };
 
       animateCamera();
     };
 
-    // Smooth inter-scene camera transition if coming from another scene/angle:
+    // Brief inter-scene camera transition if coming from another scene/angle:
     if (fromCamera && playTourProgressRef.current === 0) {
       let deltaYaw = (targetStart.yaw - fromCamera.yaw) % 360;
       while (deltaYaw > 180) deltaYaw -= 360;
@@ -882,16 +885,16 @@ const HomeTourViewer: React.FC<HomeTourViewerProps> = ({ className = '' }) => {
       const angularDist = Math.hypot(deltaYaw, deltaPitch);
 
       if (angularDist > 1 || Math.abs(deltaFov) > 1) {
-        // Smoothly rotate & dolly camera into targetStart orientation while the scene cross-fades
-        const turnDuration = Math.round(Math.min(900, Math.max(550, 500 + angularDist * 1.5)));
+        // Quick orientation blend while the new scene cross-fades in
+        const turnDuration = Math.round(Math.min(350, Math.max(180, 150 + angularDist * 0.8)));
         const turnStart = Date.now();
-        const easeInOutCubic = (t: number) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const easeInOutSine = (t: number) => 0.5 * (1 - Math.cos(Math.PI * t));
 
         const animateInterSceneTurn = () => {
           if (isCleanedUp) return;
           const elapsed = Date.now() - turnStart;
           const p = Math.min(elapsed / turnDuration, 1);
-          const eased = easeInOutCubic(p);
+          const eased = easeInOutSine(p);
 
           setCurrentCamera({
             yaw: fromCamera.yaw + deltaYaw * eased,
@@ -1736,7 +1739,7 @@ const HomeTourViewer: React.FC<HomeTourViewerProps> = ({ className = '' }) => {
                 } : handleSceneChange}
                 isOverlayModalOpen={isOverlayModalOpen}
                 segmentDuration={selectedPlayTourId && currentPlayTourScene
-                  ? (createCameraPathPlayer(currentPlayTourScene).duration + (currentPlayTourScene.wait_duration || 0))
+                  ? (createCameraPathPlayer(currentPlayTourScene).duration + Math.max(0, currentPlayTourScene.wait_duration ?? 0))
                   : (currentTour?.auto_change_interval || 12000)}
                 forcedProgress={playTourProgressRef.current}
                 restartTrigger={restartTrigger}
