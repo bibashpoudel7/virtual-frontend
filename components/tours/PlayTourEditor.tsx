@@ -50,6 +50,7 @@ function SecondsInput({ valueMs, onCommit, min = 0, allowEmpty = false, placehol
 interface PlayTourEditorProps {
     tourId: string;
     scenes: Scene[];
+    isLoadingScenes?: boolean;
     currentYaw?: number;
     currentPitch?: number;
     currentFov?: number;
@@ -64,6 +65,7 @@ interface PlayTourEditorProps {
 export default function PlayTourEditor({
     tourId,
     scenes,
+    isLoadingScenes = false,
     currentYaw = 0,
     currentPitch = 0,
     currentFov = 75,
@@ -526,7 +528,12 @@ export default function PlayTourEditor({
                     </div>
 
                     <div className="p-4 bg-white">
-                        <h3 className="text-sm font-bold text-gray-800 mb-3 border-b border-gray-100 pb-2">Add Scenes</h3>
+                        <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
+                            <h3 className="text-sm font-bold text-gray-800">Add Scenes</h3>
+                            {isLoadingScenes && (
+                                <span className="text-[11px] text-gray-500">Loading scenes…</span>
+                            )}
+                        </div>
                         <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1">
                             {scenes.map(s => (
                                 <button
@@ -646,8 +653,8 @@ export default function PlayTourEditor({
                                                             className="w-10 h-6 flex-shrink-0 rounded object-cover border border-gray-200"
                                                         />
                                                     )}
-                                                    <span className="text-xs font-bold text-gray-700 truncate max-w-[80px]">
-                                                        {scene?.name || 'Unknown Scene'}
+                                                    <span className={`text-xs font-bold truncate max-w-[80px] ${!scene && isLoadingScenes ? 'text-gray-400 italic font-normal' : 'text-gray-700'}`}>
+                                                        {scene?.name || (isLoadingScenes ? 'Loading…' : 'Unknown Scene')}
                                                     </span>
                                                 </div>
                                                 {/* Step buttons act on their own and don't also select the step */}

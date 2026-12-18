@@ -296,6 +296,7 @@ export default function TourEditor({
 
   // Play Tour state
   const [playTours, setPlayTours] = useState<PlayTour[]>([]);
+  const playTourRequestedPageRef = useRef(0);
   const [selectedPlayTourId, setSelectedPlayTourId] = useState<string | null>(null);
   const [currentPlayTourSceneIndex, setCurrentPlayTourSceneIndex] = useState(0);
   const [isPlayingTour, setIsPlayingTour] = useState(false);
@@ -419,6 +420,24 @@ export default function TourEditor({
 
     loadPlayTours();
   }, [tour.id]);
+
+  useEffect(() => {
+    playTourRequestedPageRef.current = 0;
+  }, [tour.id]);
+
+  // Ensure all scenes needed by Play Tours (and the Play Tours editor) are loaded across pagination
+  useEffect(() => {
+    if (currentPage >= totalPages || loadingMore) return;
+    const loadedIds = new Set(scenes.map(s => s.id));
+    const hasMissingPlayTourScene = playTours.some(pt =>
+      pt.play_tour_scenes?.some(ps => !loadedIds.has(ps.scene_id))
+    );
+    if (editPanel !== 'playTours' && !hasMissingPlayTourScene) return;
+    const nextPage = currentPage + 1;
+    if (playTourRequestedPageRef.current >= nextPage) return;
+    playTourRequestedPageRef.current = nextPage;
+    onPageChangeRef.current(nextPage);
+  }, [editPanel, playTours, scenes, currentPage, totalPages, loadingMore]);
 
   // Play Tour playback logic
   useEffect(() => {
@@ -3231,6 +3250,7 @@ export default function TourEditor({
                   <PlayTourEditor
                     tourId={tour.id}
                     scenes={scenes}
+                    isLoadingScenes={loadingMore || currentPage < totalPages}
                     currentYaw={currentCamera.yaw}
                     currentPitch={currentCamera.pitch}
                     currentFov={currentCamera.fov}
