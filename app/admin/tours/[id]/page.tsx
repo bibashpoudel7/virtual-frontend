@@ -1,7 +1,7 @@
 'use client';
 
 // frontend/app/tours/[id]/page.tsx
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import SceneManager from '@/components/scenes/SceneManager';
 import TourEditor from '@/components/viewer/TourEditor';
@@ -34,6 +34,7 @@ export default function TourDetailsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [totalScenes, setTotalScenes] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
+  const isFetchingMoreRef = useRef(false);
   // Full-page spinner only until the first load finishes; later refreshes must not unmount
   // SceneManager (it opens the uploader right after creating a scene)
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
@@ -90,9 +91,14 @@ export default function TourDetailsPage() {
   };
 
   const fetchScenes = async (page: number, append: boolean = false) => {
+    if (append && isFetchingMoreRef.current) return;
     try {
-      if (append) setLoadingMore(true);
-      else setScenesLoading(true);
+      if (append) {
+        isFetchingMoreRef.current = true;
+        setLoadingMore(true);
+      } else {
+        setScenesLoading(true);
+      }
 
       const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5555/api/';
       const separator = baseUrl.endsWith('/') ? '' : '/';
@@ -132,8 +138,16 @@ export default function TourDetailsPage() {
       }
     } catch (err) {
       console.error('Fetch scenes error:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load scenes');
+      const message = err instanceof Error ? err.message : 'Failed to load scenes';
+      if (append) {
+        toast.error(message);
+      } else {
+        setError(message);
+      }
     } finally {
+      if (append) {
+        isFetchingMoreRef.current = false;
+      }
       setScenesLoading(false);
       setLoadingMore(false);
       setHasLoadedOnce(true);
@@ -237,22 +251,25 @@ export default function TourDetailsPage() {
     <div className={activeTab === 'viewer' ? "min-h-screen bg-gray-100" : "h-screen w-screen bg-gray-100 flex flex-col overflow-hidden"}>
       {/* Header */}
       <header className={`bg-white shadow ${activeTab !== 'viewer' ? 'flex-shrink-0' : ''}`}>
-        <div className="px-4 py-3">
-          <button
-            onClick={() => router.push('/admin/tours')}
-            className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 mb-2 cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            My Tours
-          </button>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <h1 className="text-xl sm:text-2xl font-bold text-gray-900 truncate">
+        <div className="px-4 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                onClick={() => router.push('/admin/tours')}
+                aria-label="Back to My Tours"
+                title="My Tours"
+                className="inline-flex items-center gap-1 text-xs sm:text-sm text-gray-500 hover:text-gray-800 cursor-pointer flex-shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">My Tours</span>
+              </button>
+              <span className="text-gray-300 select-none flex-shrink-0" aria-hidden="true">/</span>
+              <h1 className="text-base sm:text-lg font-bold text-gray-900 truncate">
                 {tour?.name || 'Tour Details'}
               </h1>
               {tour && (
                 <span
-                  className={`flex-shrink-0 px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                  className={`flex-shrink-0 px-2 py-0.5 rounded-full text-xs font-medium ${
                     tour.is_published ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-700'
                   }`}
                 >
@@ -260,23 +277,23 @@ export default function TourDetailsPage() {
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 onClick={() => setShowEmbed(true)}
                 disabled={scenes.length === 0}
                 title={scenes.length === 0 ? 'Add a 360° photo first' : 'Get code to show this tour on another website'}
-                className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white border border-gray-300 text-gray-800 rounded-lg hover:bg-gray-50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium bg-white border border-gray-300 text-gray-800 rounded-lg hover:bg-gray-50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Code className="w-4 h-4" />
+                <Code className="w-3.5 h-3.5" />
                 Embed
               </button>
               <button
                 onClick={() => router.push(`/admin/tours/${tourId}?tab=viewer`)}
                 disabled={scenes.length === 0}
                 title={scenes.length === 0 ? 'Add a 360° photo first' : 'Preview and edit the tour'}
-                className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-green-600 text-white rounded-lg hover:bg-green-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium bg-green-600 text-white rounded-lg hover:bg-green-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Eye className="w-4 h-4" />
+                <Eye className="w-3.5 h-3.5" />
                 Preview
               </button>
               {canPublish && tour && (
@@ -284,23 +301,23 @@ export default function TourDetailsPage() {
                   onClick={handleTogglePublish}
                   disabled={publishing || (!tour.is_published && scenes.length === 0)}
                   title={!tour.is_published && scenes.length === 0 ? 'Add a 360° photo before publishing' : undefined}
-                  className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                     tour.is_published
                       ? 'bg-gray-200 text-gray-800 hover:bg-gray-300'
                       : 'bg-amber-600 text-white hover:bg-amber-700'
                   }`}
                 >
-                  {publishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+                  {publishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
                   {tour.is_published ? 'Unpublish' : 'Publish Tour'}
                 </button>
               )}
             </div>
           </div>
           {tour && (tour.location || tour.description) && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
               {tour.location && (
-                <span className="inline-flex items-center gap-1 text-amber-800 font-medium bg-amber-50 px-2 py-0.5 rounded border border-amber-200/70">
-                  <MapPin className="w-3.5 h-3.5 text-amber-600" />
+                <span className="inline-flex items-center gap-1 text-amber-800 font-medium bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/70">
+                  <MapPin className="w-3 h-3 text-amber-600" />
                   {tour.location}
                 </span>
               )}
@@ -311,7 +328,7 @@ export default function TourDetailsPage() {
               )}
             </div>
           )}
-          <TourSteps current={scenes.length === 0 ? 1 : 2} className="mt-4 max-w-2xl" />
+          <TourSteps compact current={scenes.length === 0 ? 1 : 2} className="mt-2 max-w-xl" />
         </div>
       </header>
 
@@ -327,10 +344,10 @@ export default function TourDetailsPage() {
       {/* Navigation Tabs */}
       <div className={`bg-white border-b ${activeTab !== 'viewer' ? 'flex-shrink-0' : ''}`}>
         <div className="px-4">
-          <nav className="flex space-x-6 sm:space-x-8 overflow-x-auto">
+          <nav className="flex space-x-5 sm:space-x-6 overflow-x-auto">
             <button
               onClick={() => router.push(`/admin/tours/${tourId}?tab=scenes`)}
-              className={`py-3 sm:py-4 px-1 border-b-2 font-medium text-sm cursor-pointer whitespace-nowrap ${activeTab === 'scenes'
+              className={`py-2.5 px-1 border-b-2 font-medium text-sm cursor-pointer whitespace-nowrap ${activeTab === 'scenes'
                 ? 'border-amber-500 text-amber-600'
                 : 'border-transparent text-gray-700 hover:text-gray-900 hover:border-gray-300'
                 }`}
@@ -339,7 +356,7 @@ export default function TourDetailsPage() {
             </button>
             <button
               onClick={() => router.push(`/admin/tours/${tourId}?tab=edit`)}
-              className={`py-3 sm:py-4 px-1 border-b-2 font-medium text-sm cursor-pointer whitespace-nowrap ${activeTab === 'edit'
+              className={`py-2.5 px-1 border-b-2 font-medium text-sm cursor-pointer whitespace-nowrap ${activeTab === 'edit'
                 ? 'border-amber-500 text-amber-600'
                 : 'border-transparent text-gray-700 hover:text-gray-900 hover:border-gray-300'
                 }`}
@@ -349,7 +366,7 @@ export default function TourDetailsPage() {
             <button
               onClick={() => router.push(`/admin/tours/${tourId}?tab=viewer`)}
               title={scenes.length === 0 ? 'Add a 360° photo first' : undefined}
-              className={`py-3 sm:py-4 px-1 border-b-2 font-medium text-sm cursor-pointer whitespace-nowrap ${activeTab === 'viewer'
+              className={`py-2.5 px-1 border-b-2 font-medium text-sm cursor-pointer whitespace-nowrap ${activeTab === 'viewer'
                 ? 'border-amber-500 text-amber-600'
                 : 'border-transparent text-gray-700 hover:text-gray-900 hover:border-gray-300'
                 } ${scenes.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
@@ -441,6 +458,7 @@ export default function TourDetailsPage() {
                     onTourUpdate={handleTourUpdate}
                     currentPage={currentPage}
                     totalPages={totalPages}
+                    totalScenes={totalScenes}
                     onPageChange={(page) => fetchScenes(page, true)}
                     loadingMore={loadingMore}
                   />

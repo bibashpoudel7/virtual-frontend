@@ -902,7 +902,7 @@ export default function CubeMapViewer({
         // Cross-fade for Play Tour and scene switches
         if (ghostCubeRef.current) {
           const fadeStart = Date.now();
-          const fadeDuration = isPlaybackModeRef.current ? 650 : 350;
+          const fadeDuration = isPlaybackModeRef.current ? 380 : 350;
           const fadeManual = () => {
             const t = Math.min((Date.now() - fadeStart) / fadeDuration, 1);
             if (ghostCubeRef.current) {

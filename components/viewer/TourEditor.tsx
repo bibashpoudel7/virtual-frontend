@@ -1,8 +1,9 @@
 'use client';
 import { Icon } from '@iconify/react';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { ChevronLeft, ChevronRight, Play, Pencil, Volume2, VolumeX, Maximize, Minimize, Settings, X, Share2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Play, Pencil, Volume2, VolumeX, Maximize, Minimize, Settings, X, Share2, Search, Loader2 } from 'lucide-react';
 import CubeMapViewer, { sceneTileUrl } from './CubeMapViewer';
+import TargetSceneSelect from './TargetSceneSelect';
 import OverlayEditor from '../overlays/OverlayEditor';
 import { Tour, Scene, Hotspot, Overlay, PlayTour, PlayTourScene } from '@/types/tour';
 import { createCameraPathPlayer, CameraPoint } from '@/lib/camera-path';
@@ -221,6 +222,7 @@ interface TourEditorProps {
   onTourUpdate?: (updatedTour: Tour) => void;
   currentPage: number;
   totalPages: number;
+  totalScenes?: number;
   onPageChange: (page: number) => void;
   loadingMore?: boolean;
 }
@@ -231,6 +233,7 @@ export default function TourEditor({
   onTourUpdate,
   currentPage,
   totalPages,
+  totalScenes,
   onPageChange,
   loadingMore
 }: TourEditorProps) {
@@ -293,6 +296,7 @@ export default function TourEditor({
 
   // Play Tour state
   const [playTours, setPlayTours] = useState<PlayTour[]>([]);
+  const playTourRequestedPageRef = useRef(0);
   const [selectedPlayTourId, setSelectedPlayTourId] = useState<string | null>(null);
   const [currentPlayTourSceneIndex, setCurrentPlayTourSceneIndex] = useState(0);
   const [isPlayingTour, setIsPlayingTour] = useState(false);
@@ -417,6 +421,24 @@ export default function TourEditor({
     loadPlayTours();
   }, [tour.id]);
 
+  useEffect(() => {
+    playTourRequestedPageRef.current = 0;
+  }, [tour.id]);
+
+  // Ensure all scenes needed by Play Tours (and the Play Tours editor) are loaded across pagination
+  useEffect(() => {
+    if (currentPage >= totalPages || loadingMore) return;
+    const loadedIds = new Set(scenes.map(s => s.id));
+    const hasMissingPlayTourScene = playTours.some(pt =>
+      pt.play_tour_scenes?.some(ps => !loadedIds.has(ps.scene_id))
+    );
+    if (editPanel !== 'playTours' && !hasMissingPlayTourScene) return;
+    const nextPage = currentPage + 1;
+    if (playTourRequestedPageRef.current >= nextPage) return;
+    playTourRequestedPageRef.current = nextPage;
+    onPageChangeRef.current(nextPage);
+  }, [editPanel, playTours, scenes, currentPage, totalPages, loadingMore]);
+
   // Play Tour playback logic
   useEffect(() => {
     if (!isPlayingTour || !selectedPlayTourId) return;
@@ -469,7 +491,17 @@ export default function TourEditor({
       const moveDuration = pathPlayer.duration;
       // Calculate start time based on saved progress to allow resuming
       const startTime = Date.now() - (playTourProgressRef.current * moveDuration);
-      const waitDuration = pScene.wait_duration || 1000;
+      const waitDuration = Math.max(0, pScene.wait_duration ?? 0);
+
+      const finishStep = () => {
+        if (isCleanedUp) return;
+        if (isSingleStep) {
+          setIsPlayingTour(false);
+          setIsSingleStep(false);
+        } else {
+          setCurrentPlayTourSceneIndex(prev => prev + 1);
+        }
+      };
 
       const animateCamera = () => {
         if (isCleanedUp) return;
@@ -500,25 +532,18 @@ export default function TourEditor({
 
         if (progress < 1) {
           animationFrameId = requestAnimationFrame(animateCamera);
+        } else if (waitDuration <= 0) {
+          finishStep();
         } else {
           // Animation complete, wait then move to next scene
-          timeoutId = setTimeout(() => {
-            if (!isCleanedUp) {
-              if (isSingleStep) {
-                setIsPlayingTour(false);
-                setIsSingleStep(false);
-              } else {
-                setCurrentPlayTourSceneIndex(prev => prev + 1);
-              }
-            }
-          }, waitDuration);
+          timeoutId = setTimeout(finishStep, waitDuration);
         }
       };
 
       animateCamera();
     };
 
-    // Smooth inter-scene camera transition if coming from another scene/angle:
+    // Brief inter-scene camera transition if coming from another scene/angle:
     if (fromCamera && playTourProgressRef.current === 0) {
       let deltaYaw = (targetStart.yaw - fromCamera.yaw) % 360;
       while (deltaYaw > 180) deltaYaw -= 360;
@@ -529,16 +554,16 @@ export default function TourEditor({
       const angularDist = Math.hypot(deltaYaw, deltaPitch);
 
       if (angularDist > 1 || Math.abs(deltaFov) > 1) {
-        // Smoothly rotate & dolly camera into targetStart orientation while the scene cross-fades
-        const turnDuration = Math.round(Math.min(900, Math.max(550, 500 + angularDist * 1.5)));
+        // Quick orientation blend while the new scene cross-fades in
+        const turnDuration = Math.round(Math.min(350, Math.max(180, 150 + angularDist * 0.8)));
         const turnStart = Date.now();
-        const easeInOutCubic = (t: number) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const easeInOutSine = (t: number) => 0.5 * (1 - Math.cos(Math.PI * t));
 
         const animateInterSceneTurn = () => {
           if (isCleanedUp) return;
           const elapsed = Date.now() - turnStart;
           const p = Math.min(elapsed / turnDuration, 1);
-          const eased = easeInOutCubic(p);
+          const eased = easeInOutSine(p);
 
           setCurrentCamera({
             yaw: fromCamera.yaw + deltaYaw * eased,
@@ -1074,7 +1099,7 @@ export default function TourEditor({
     } finally {
       setIsLoading(false);
     }
-  }, [pendingHotspot, selectedTargetScene, infoText, linkUrl, hotspotType, tour.id, currentSceneId, hotspots]);
+  }, [pendingHotspot, selectedTargetScene, transitionDirection, infoText, linkUrl, hotspotType, tour.id, currentSceneId, hotspots, scenes]);
 
   // Immediate visual update function (no API call)
   const updateHotspotVisually = useCallback((updatedHotspot: Hotspot) => {
@@ -1239,10 +1264,20 @@ export default function TourEditor({
   const [walkPoint, setWalkPoint] = useState<{ yaw: number; pitch: number } | null>(null);
   const [walkAddReturn, setWalkAddReturn] = useState(true);
   const [creatingWalk, setCreatingWalk] = useState(false);
+  const [walkSearchQuery, setWalkSearchQuery] = useState('');
+  const [walkSentinelVisible, setWalkSentinelVisible] = useState(false);
+  const walkGridRef = useRef<HTMLDivElement>(null);
+  const walkSentinelRef = useRef<HTMLDivElement>(null);
+  const walkLastRequestedPageRef = useRef<number>(0);
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
 
   const cancelWalk = useCallback(() => {
     setWalkMode('off');
     setWalkPoint(null);
+    setWalkSearchQuery('');
+    setWalkSentinelVisible(false);
+    walkLastRequestedPageRef.current = 0;
   }, []);
 
   // A walk point belongs to the room it was aimed in
@@ -1252,8 +1287,58 @@ export default function TourEditor({
 
   const placeWalkPoint = useCallback(() => {
     setWalkPoint({ yaw: currentCamera.yaw, pitch: currentCamera.pitch });
+    setWalkSearchQuery('');
+    walkLastRequestedPageRef.current = 0;
     setWalkMode('choosing');
   }, [currentCamera]);
+
+  const walkAvailableScenes = useMemo(
+    () => scenes.filter(s => s.id !== currentScene?.id),
+    [scenes, currentScene?.id]
+  );
+
+  const walkFilteredScenes = useMemo(() => {
+    const q = walkSearchQuery.trim().toLowerCase();
+    if (!q) return walkAvailableScenes;
+    return walkAvailableScenes.filter(s => (s.name || '').toLowerCase().includes(q));
+  }, [walkAvailableScenes, walkSearchQuery]);
+
+  const requestNextWalkPage = useCallback((force = false) => {
+    if (currentPage >= totalPages || loadingMore) return;
+    const nextPage = currentPage + 1;
+    if (!force && walkLastRequestedPageRef.current >= nextPage) return;
+    walkLastRequestedPageRef.current = nextPage;
+    onPageChangeRef.current(nextPage);
+  }, [currentPage, totalPages, loadingMore]);
+
+  // Observe bottom sentinel in Walk Point room grid for auto-scroll pagination
+  useEffect(() => {
+    if (walkMode !== 'choosing' || currentPage >= totalPages) {
+      setWalkSentinelVisible(false);
+      return;
+    }
+    const root = walkGridRef.current;
+    const sentinel = walkSentinelRef.current;
+    if (!root || !sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setWalkSentinelVisible(Boolean(entries[0]?.isIntersecting));
+      },
+      { root, rootMargin: '60px', threshold: 0 }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [walkMode, currentPage, totalPages, walkFilteredScenes.length]);
+
+  // Auto-load remaining pages when scrolling to bottom OR searching in Walk Point modal
+  useEffect(() => {
+    if (walkMode !== 'choosing' || currentPage >= totalPages || loadingMore) return;
+    if (walkSentinelVisible || walkSearchQuery.trim().length > 0) {
+      requestNextWalkPage();
+    }
+  }, [walkMode, currentPage, totalPages, loadingMore, walkSentinelVisible, walkSearchQuery, requestNextWalkPage]);
 
   const createWalkLink = useCallback(async (targetSceneId: string) => {
     if (!walkPoint || !currentScene) return;
@@ -1799,33 +1884,106 @@ export default function TourEditor({
                   <X className="w-5 h-5 text-gray-600" />
                 </button>
               </div>
-              <p className="text-sm text-gray-600 mb-4">Visitors in <strong>{currentScene?.name}</strong> will click this spot to move there.</p>
+              <p className="text-sm text-gray-600 mb-3">Visitors in <strong>{currentScene?.name}</strong> will click this spot to move there.</p>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-72 overflow-y-auto">
-                {scenes.filter(s => s.id !== currentScene?.id).map(scene => {
-                  const linked = hotspots.some(h => h.scene_id === currentScene?.id && h.target_scene_id === scene.id);
-                  return (
-                    <button
-                      key={scene.id}
-                      onClick={() => createWalkLink(scene.id)}
-                      disabled={creatingWalk}
-                      className="text-left rounded-lg border-2 border-gray-200 hover:border-green-500 overflow-hidden cursor-pointer disabled:opacity-50 disabled:cursor-wait"
-                    >
-                      <div className="aspect-video bg-gray-100">
-                        {getSceneThumbnail(scene) && (
-                          <img src={getSceneThumbnail(scene)} alt={scene.name} className="w-full h-full object-cover" />
-                        )}
-                      </div>
-                      <div className="px-2 py-1.5">
-                        <p className="text-sm font-medium text-gray-900 truncate">{scene.name}</p>
-                        {linked && <p className="text-xs text-amber-600">Already linked</p>}
-                      </div>
-                    </button>
-                  );
-                })}
+              {/* Search rooms */}
+              <div className="relative mb-3">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={walkSearchQuery}
+                  onChange={(e) => setWalkSearchQuery(e.target.value)}
+                  placeholder="Search scenes..."
+                  autoFocus
+                  className="w-full pl-9 pr-8 py-2 text-sm border border-gray-300 rounded-lg text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                />
+                {walkSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setWalkSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
-              {scenes.length < 2 && (
-                <p className="text-sm text-gray-600">Upload at least one more 360° photo to link rooms together.</p>
+
+              <div
+                ref={walkGridRef}
+                onScroll={(e) => {
+                  const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+                  if (scrollHeight - scrollTop <= clientHeight + 60) {
+                    requestNextWalkPage();
+                  }
+                }}
+                className="max-h-72 overflow-y-auto pr-1"
+              >
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {walkFilteredScenes.map(scene => {
+                    const linked = hotspots.some(h => h.scene_id === currentScene?.id && h.target_scene_id === scene.id);
+                    return (
+                      <button
+                        key={scene.id}
+                        onClick={() => createWalkLink(scene.id)}
+                        disabled={creatingWalk}
+                        className="text-left rounded-lg border-2 border-gray-200 hover:border-green-500 overflow-hidden cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                      >
+                        <div className="aspect-video bg-gray-100">
+                          {getSceneThumbnail(scene) && (
+                            <img src={getSceneThumbnail(scene)} alt={scene.name} loading="lazy" className="w-full h-full object-cover" />
+                          )}
+                        </div>
+                        <div className="px-2 py-1.5">
+                          <p className="text-sm font-medium text-gray-900 truncate">{scene.name}</p>
+                          {linked && <p className="text-xs text-amber-600">Already linked</p>}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {walkFilteredScenes.length === 0 && !loadingMore && currentPage >= totalPages && (
+                  <p className="py-6 text-center text-sm text-gray-500">
+                    {walkSearchQuery.trim()
+                      ? `No scenes match "${walkSearchQuery.trim()}"`
+                      : 'Upload at least one more 360° photo to link rooms together.'}
+                  </p>
+                )}
+
+                {currentPage < totalPages && <div ref={walkSentinelRef} className="h-1" aria-hidden="true" />}
+
+                {loadingMore && (
+                  <div className="py-3 flex items-center justify-center gap-2 text-xs text-blue-600">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>
+                      {walkSearchQuery.trim()
+                        ? `Searching all scenes (page ${Math.min(currentPage + 1, totalPages)}/${totalPages})...`
+                        : 'Loading more scenes...'}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {(currentPage < totalPages || (totalScenes && totalScenes > 1)) && (
+                <div className="mt-2 flex items-center justify-between text-xs text-gray-500">
+                  <span>
+                    {walkSearchQuery.trim()
+                      ? `${walkFilteredScenes.length} match${walkFilteredScenes.length === 1 ? '' : 'es'}${currentPage < totalPages ? ' so far' : ''}`
+                      : totalScenes && totalScenes > 0
+                        ? `Showing ${walkAvailableScenes.length} of ${Math.max(walkAvailableScenes.length, totalScenes - 1)} scenes`
+                        : `${walkAvailableScenes.length} scenes`}
+                  </span>
+                  {currentPage < totalPages && !loadingMore && (
+                    <button
+                      type="button"
+                      onClick={() => requestNextWalkPage(true)}
+                      className="text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
+                    >
+                      Load more
+                    </button>
+                  )}
+                </div>
               )}
 
               <label className="mt-4 flex items-center gap-2 text-sm text-gray-800 cursor-pointer">
@@ -1984,8 +2142,8 @@ export default function TourEditor({
               currentSceneIndex={selectedPlayTourId ? currentPlayTourSceneIndex : currentSceneIndex}
               isAutoplay={isAutoplay || (!!selectedPlayTourId && isPlayingTour)}
               segmentDuration={selectedPlayTourId && playTourDisplayScenes ?
-                ((playTourDisplayScenes[currentPlayTourSceneIndex]?.move_duration || 5000) +
-                  (playTourDisplayScenes[currentPlayTourSceneIndex]?.wait_duration || 1000)) : 12000}
+                ((playTourDisplayScenes[currentPlayTourSceneIndex]?.move_duration || 2000) +
+                  Math.max(0, playTourDisplayScenes[currentPlayTourSceneIndex]?.wait_duration ?? 0)) : 12000}
               isTransitioning={isTransitioning}
               forcedProgress={playTourProgressRef.current}
               onSceneChange={(index) => {
@@ -2842,20 +3000,17 @@ export default function TourEditor({
                       <label className="block text-sm font-medium mb-2 text-gray-900">
                         Target Scene
                       </label>
-                      <select
+                      <TargetSceneSelect
+                        scenes={scenes}
                         value={selectedTargetScene}
-                        onChange={(e) => setSelectedTargetScene(e.target.value)}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-gray-900 cursor-pointer"
-                      >
-                        <option value="">Select a scene...</option>
-                        {scenes
-                          .filter(s => s.id !== currentSceneId)
-                          .map(scene => (
-                            <option key={scene.id} value={scene.id}>
-                              {scene.name}
-                            </option>
-                          ))}
-                      </select>
+                        onChange={setSelectedTargetScene}
+                        excludeSceneId={currentSceneId}
+                        currentPage={currentPage}
+                        totalPages={totalPages}
+                        totalScenes={totalScenes}
+                        onPageChange={onPageChange}
+                        loadingMore={loadingMore}
+                      />
                     </div>
 
                     {/* Transition Direction Selector */}
@@ -3095,6 +3250,7 @@ export default function TourEditor({
                   <PlayTourEditor
                     tourId={tour.id}
                     scenes={scenes}
+                    isLoadingScenes={loadingMore || currentPage < totalPages}
                     currentYaw={currentCamera.yaw}
                     currentPitch={currentCamera.pitch}
                     currentFov={currentCamera.fov}
